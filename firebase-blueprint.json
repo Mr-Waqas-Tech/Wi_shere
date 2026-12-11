@@ -1,0 +1,231 @@
+{
+  "entities": {
+    "UserAccount": {
+      "title": "UserAccount",
+      "description": "Registered WiShare user profile, device label, account status, and anonymized usage counts (never stores local shared text).",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID matching the document ID."
+        },
+        "displayName": {
+          "type": "string",
+          "description": "User display name from Google Sign-In or profile."
+        },
+        "email": {
+          "type": "string",
+          "description": "Verified account email address."
+        },
+        "role": {
+          "type": "string",
+          "enum": ["user", "admin"],
+          "description": "Role assigned strictly by server rules."
+        },
+        "accountStatus": {
+          "type": "string",
+          "enum": ["active", "suspended"],
+          "description": "Account lifecycle status managed by admin."
+        },
+        "deviceName": {
+          "type": "string",
+          "description": "User-configured local WiShare device name."
+        },
+        "totalSharesCount": {
+          "type": "integer",
+          "description": "Aggregate count of local shares performed (content is never uploaded)."
+        },
+        "totalLoginsCount": {
+          "type": "integer",
+          "description": "Total recorded sign-in sessions."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        },
+        "lastLoginAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest login (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp of latest profile/metric update (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "displayName",
+        "email",
+        "role",
+        "accountStatus",
+        "deviceName",
+        "totalSharesCount",
+        "totalLoginsCount",
+        "createdAt",
+        "lastLoginAt",
+        "updatedAt"
+      ]
+    },
+    "AuditLog": {
+      "title": "AuditLog",
+      "description": "Immutable login history and account activity events without private message payloads.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID of the actor."
+        },
+        "userEmail": {
+          "type": "string",
+          "description": "Actor email address."
+        },
+        "eventType": {
+          "type": "string",
+          "enum": [
+            "LOGIN_SUCCESS",
+            "SIGN_OUT",
+            "ADMIN_UNLOCK_SUCCESS",
+            "ACCOUNT_STATUS_CHANGED",
+            "PROFILE_UPDATED"
+          ],
+          "description": "Categorized account or admin audit event."
+        },
+        "details": {
+          "type": "string",
+          "description": "Sanitized description of the activity event."
+        },
+        "deviceModel": {
+          "type": "string",
+          "description": "Device model label for login history."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "userEmail",
+        "eventType",
+        "details",
+        "deviceModel",
+        "createdAt"
+      ]
+    },
+    "SecurityLog": {
+      "title": "SecurityLog",
+      "description": "Immutable security log capturing failed admin logins, rate limits, and suspicious access attempts.",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Firebase Auth UID associated with the security event."
+        },
+        "userEmail": {
+          "type": "string",
+          "description": "Email associated with the security event."
+        },
+        "eventType": {
+          "type": "string",
+          "enum": [
+            "FAILED_ADMIN_LOGIN",
+            "RATE_LIMIT_TRIGGERED",
+            "SUSPICIOUS_ACCESS_ATTEMPT",
+            "ADMIN_PASSCODE_CONFIGURED"
+          ],
+          "description": "Security event classification."
+        },
+        "severity": {
+          "type": "string",
+          "enum": ["LOW", "MEDIUM", "HIGH"],
+          "description": "Severity level."
+        },
+        "details": {
+          "type": "string",
+          "description": "Sanitized security event summary."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "userId",
+        "userEmail",
+        "eventType",
+        "severity",
+        "details",
+        "createdAt"
+      ]
+    },
+    "AdminConfig": {
+      "title": "AdminConfig",
+      "description": "Salted PBKDF2-HMAC-SHA256 admin credential configuration (never plaintext).",
+      "type": "object",
+      "properties": {
+        "ownerUserId": {
+          "type": "string",
+          "description": "Owner Firebase Auth UID."
+        },
+        "adminUsername": {
+          "type": "string",
+          "description": "Configured private admin username."
+        },
+        "passcodeSaltBase64": {
+          "type": "string",
+          "description": "Base64-encoded cryptographic random salt."
+        },
+        "passcodeHashBase64": {
+          "type": "string",
+          "description": "Base64-encoded PBKDF2-HMAC-SHA256 hash."
+        },
+        "iterations": {
+          "type": "integer",
+          "description": "PBKDF2 iteration count."
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())."
+        }
+      },
+      "required": [
+        "ownerUserId",
+        "adminUsername",
+        "passcodeSaltBase64",
+        "passcodeHashBase64",
+        "iterations",
+        "createdAt",
+        "updatedAt"
+      ]
+    }
+  },
+  "firestore": {
+    "/users/{userId}": {
+      "schema": { "$ref": "#/entities/UserAccount" },
+      "description": "Per-user account profiles and anonymized usage statistics."
+    },
+    "/auditLogs/{logId}": {
+      "schema": { "$ref": "#/entities/AuditLog" },
+      "description": "Immutable login and account activity audit logs."
+    },
+    "/securityLogs/{logId}": {
+      "schema": { "$ref": "#/entities/SecurityLog" },
+      "description": "Immutable security and failed login alert logs."
+    },
+    "/adminConfig/{configId}": {
+      "schema": { "$ref": "#/entities/AdminConfig" },
+      "description": "Salted PBKDF2 admin credentials accessible exclusively by verified owner."
+    }
+  }
+}

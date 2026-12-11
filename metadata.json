@@ -1,0 +1,6 @@
+{
+  "name": "WiShare",
+  "description": "Local Wi-Fi text sharing over mDNS and TCP sockets with saved history, QR pairing, and private admin analytics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

@@ -1,0 +1,198 @@
+rules_version = '2';
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global Safety Net
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    // Bootstrapped owner/admin check with mandatory email_verified == true to prevent spoofing
+    function isAdmin() {
+      return isSignedIn() &&
+             request.auth.token.email_verified == true &&
+             request.auth.token.email == 'soomrowaqas949@gmail.com';
+    }
+
+    function isValidUserAccount(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.displayName is string && data.displayName.size() >= 1 && data.displayName.size() <= 60 &&
+             data.email is string && data.email.size() >= 3 && data.email.size() <= 120 &&
+             data.role in ['user', 'admin'] &&
+             data.accountStatus in ['active', 'suspended'] &&
+             data.deviceName is string && data.deviceName.size() >= 1 && data.deviceName.size() <= 50 &&
+             data.totalSharesCount is int && data.totalSharesCount >= 0 &&
+             data.totalLoginsCount is int && data.totalLoginsCount >= 1 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.lastLoginAt is timestamp && data.lastLoginAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidAuditLog(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 120 &&
+             data.eventType in [
+               'LOGIN_SUCCESS',
+               'SIGN_OUT',
+               'ADMIN_UNLOCK_SUCCESS',
+               'ACCOUNT_STATUS_CHANGED',
+               'PROFILE_UPDATED'
+             ] &&
+             data.details is string && data.details.size() >= 1 && data.details.size() <= 240 &&
+             data.deviceModel is string && data.deviceModel.size() >= 1 && data.deviceModel.size() <= 80 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidSecurityLog(data) {
+      return data.userId is string && data.userId.size() >= 1 && data.userId.size() <= 128 &&
+             data.userEmail is string && data.userEmail.size() >= 3 && data.userEmail.size() <= 120 &&
+             data.eventType in [
+               'FAILED_ADMIN_LOGIN',
+               'RATE_LIMIT_TRIGGERED',
+               'SUSPICIOUS_ACCESS_ATTEMPT',
+               'ADMIN_PASSCODE_CONFIGURED'
+             ] &&
+             data.severity in ['LOW', 'MEDIUM', 'HIGH'] &&
+             data.details is string && data.details.size() >= 1 && data.details.size() <= 240 &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    function isValidAdminConfig(data) {
+      return data.ownerUserId is string && data.ownerUserId.size() >= 1 && data.ownerUserId.size() <= 128 &&
+             data.adminUsername is string && data.adminUsername.size() >= 3 && data.adminUsername.size() <= 60 &&
+             data.passcodeSaltBase64 is string && data.passcodeSaltBase64.size() >= 16 && data.passcodeSaltBase64.size() <= 64 &&
+             data.passcodeHashBase64 is string && data.passcodeHashBase64.size() >= 32 && data.passcodeHashBase64.size() <= 128 &&
+             data.iterations is int && data.iterations >= 100000 && data.iterations <= 500000 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    match /users/{userId} {
+      // PII isolation: only profile owner or verified admin can read user documents
+      allow get: if isSignedIn() && isValidId(userId) && (request.auth.uid == userId || isAdmin());
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(userId) &&
+                       request.auth.uid == userId &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'displayName', 'email', 'role', 'accountStatus',
+                         'deviceName', 'totalSharesCount', 'totalLoginsCount',
+                         'createdAt', 'lastLoginAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'displayName', 'email', 'role', 'accountStatus',
+                         'deviceName', 'totalSharesCount', 'totalLoginsCount',
+                         'createdAt', 'lastLoginAt', 'updatedAt'
+                       ]) &&
+                       isValidUserAccount(incoming()) &&
+                       (incoming().role == 'user' || (isAdmin() && incoming().role == 'admin')) &&
+                       incoming().accountStatus == 'active';
+
+      allow update: if isSignedIn() &&
+                       isValidId(userId) &&
+                       isValidUserAccount(incoming()) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       (
+                         (isAdmin() && incoming().diff(existing()).affectedKeys().hasOnly([
+                           'displayName', 'role', 'accountStatus', 'deviceName',
+                           'totalSharesCount', 'totalLoginsCount', 'lastLoginAt', 'updatedAt'
+                         ])) ||
+                         (
+                           request.auth.uid == userId &&
+                           incoming().role == existing().role &&
+                           incoming().accountStatus == existing().accountStatus &&
+                           incoming().diff(existing()).affectedKeys().hasOnly([
+                             'displayName', 'deviceName', 'totalSharesCount',
+                             'totalLoginsCount', 'lastLoginAt', 'updatedAt'
+                           ])
+                         )
+                       );
+
+      allow delete: if isValidId(userId) && (isAdmin() || (isSignedIn() && request.auth.uid == userId));
+    }
+
+    match /auditLogs/{logId} {
+      allow get: if isSignedIn() && isValidId(logId) && (existing().userId == request.auth.uid || isAdmin());
+      allow list: if isAdmin() || (isSignedIn() && existing().userId == request.auth.uid);
+
+      allow create: if isSignedIn() &&
+                       isValidId(logId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'userEmail', 'eventType', 'details', 'deviceModel', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'userEmail', 'eventType', 'details', 'deviceModel', 'createdAt'
+                       ]) &&
+                       isValidAuditLog(incoming());
+
+      allow update, delete: if false;
+    }
+
+    match /securityLogs/{logId} {
+      allow get: if isValidId(logId) && isAdmin();
+      allow list: if isAdmin();
+
+      allow create: if isSignedIn() &&
+                       isValidId(logId) &&
+                       incoming().userId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'userId', 'userEmail', 'eventType', 'severity', 'details', 'createdAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'userId', 'userEmail', 'eventType', 'severity', 'details', 'createdAt'
+                       ]) &&
+                       isValidSecurityLog(incoming());
+
+      allow update, delete: if false;
+    }
+
+    match /adminConfig/{configId} {
+      allow get: if isAdmin() && configId == 'security';
+      allow list: if false;
+
+      allow create: if isAdmin() &&
+                       configId == 'security' &&
+                       incoming().ownerUserId == request.auth.uid &&
+                       incoming().keys().hasAll([
+                         'ownerUserId', 'adminUsername', 'passcodeSaltBase64',
+                         'passcodeHashBase64', 'iterations', 'createdAt', 'updatedAt'
+                       ]) &&
+                       incoming().keys().hasOnly([
+                         'ownerUserId', 'adminUsername', 'passcodeSaltBase64',
+                         'passcodeHashBase64', 'iterations', 'createdAt', 'updatedAt'
+                       ]) &&
+                       isValidAdminConfig(incoming());
+
+      allow update: if isAdmin() &&
+                       configId == 'security' &&
+                       incoming().ownerUserId == existing().ownerUserId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidAdminConfig(incoming()) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly([
+                         'adminUsername', 'passcodeSaltBase64', 'passcodeHashBase64',
+                         'iterations', 'updatedAt'
+                       ]);
+
+      allow delete: if false;
+    }
+  }
+}

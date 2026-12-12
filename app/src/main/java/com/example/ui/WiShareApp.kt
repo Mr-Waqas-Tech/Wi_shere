@@ -83,6 +83,8 @@ import androidx.navigation.compose.currentBackStackEntryAsState
 import androidx.navigation.compose.rememberNavController
 import com.example.R
 import com.example.data.cloud.CloudAccountRepository
+import com.example.data.local.LocalAdminRepository
+import com.example.data.local.LocalAuthRepository
 import com.example.ui.admin.AdminViewModel
 import com.example.ui.auth.BiometricHelper
 import com.example.ui.auth.signOutUser
@@ -151,24 +153,31 @@ fun WiShareAuthenticatedShell(
         }
     )
 
-    val adminViewModel: AdminViewModel? = if (isCloudAuthenticated) {
-        viewModel(
-            key = "admin_$currentUserId",
-            factory = viewModelFactory {
-                initializer {
-                    val app = checkNotNull(this[APPLICATION_KEY]) {
-                        "APPLICATION_KEY missing from CreationExtras"
-                    }
+    val adminViewModel: AdminViewModel = viewModel(
+        key = "admin_${if (isCloudAuthenticated) "cloud" else "local"}_$currentUserId",
+        factory = viewModelFactory {
+            initializer {
+                val app = checkNotNull(this[APPLICATION_KEY]) {
+                    "APPLICATION_KEY missing from CreationExtras"
+                }
+                val cloudRepo = if (isCloudAuthenticated) {
                     val databaseId = app.getString(R.string.firestore_database_id)
                     val db = FirebaseFirestore.getInstance(databaseId)
-                    AdminViewModel(
-                        cloudRepo = CloudAccountRepository(db),
-                        currentUserId = currentUserId
-                    )
+                    CloudAccountRepository(db)
+                } else {
+                    null
                 }
+                AdminViewModel(
+                    appContext = app,
+                    cloudRepo = cloudRepo,
+                    currentUserId = currentUserId,
+                    isCloudAuthenticated = isCloudAuthenticated,
+                    localAuthRepo = LocalAuthRepository(app),
+                    localAdminRepo = LocalAdminRepository(app)
+                )
             }
-        )
-    } else null
+        }
+    )
 
     val settings by wiShareViewModel.settings.collectAsStateWithLifecycle()
     val devices by wiShareViewModel.discoveredDevices.collectAsStateWithLifecycle()
@@ -492,14 +501,12 @@ fun WiShareAuthenticatedShell(
                             BackHandler { navigateTo(WiShareRoute.Home) }
                             AboutScreen()
                         }
-                        if (adminViewModel != null) {
-                            composable(WiShareRoute.Admin.route) {
-                                BackHandler { navigateTo(WiShareRoute.Home) }
-                                AdminDashboardScreen(
-                                    adminViewModel = adminViewModel,
-                                    currentUserId = currentUserId
-                                )
-                            }
+                        composable(WiShareRoute.Admin.route) {
+                            BackHandler { navigateTo(WiShareRoute.Home) }
+                            AdminDashboardScreen(
+                                adminViewModel = adminViewModel,
+                                currentUserId = currentUserId
+                            )
                         }
                     }
                 }

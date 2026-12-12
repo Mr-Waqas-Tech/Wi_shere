@@ -63,16 +63,24 @@ private fun WiShareRoot() {
     var showSplash by remember { mutableStateOf(true) }
 
     LaunchedEffect(isFirebaseReady) {
+        val startedAt = System.currentTimeMillis()
         if (isFirebaseReady && Firebase.auth.currentUser == null) {
+            val autoSignInDone = kotlinx.coroutines.CompletableDeferred<Unit>()
             attemptAutoSignIn(
                 context = context,
                 credentialManager = credentialManager,
-                onAuthSuccess = {},
-                onUnauthenticated = {},
+                onAuthSuccess = { autoSignInDone.complete(Unit) },
+                onUnauthenticated = { autoSignInDone.complete(Unit) },
                 scope = scope
             )
+            kotlinx.coroutines.withTimeoutOrNull(1300L) {
+                autoSignInDone.await()
+            }
         }
-        delay(950L)
+        val elapsed = System.currentTimeMillis() - startedAt
+        if (elapsed < 900L) {
+            delay(900L - elapsed)
+        }
         showSplash = false
     }
 

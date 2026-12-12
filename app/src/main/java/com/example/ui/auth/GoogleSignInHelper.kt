@@ -3,6 +3,8 @@ package com.example.ui.auth
 import android.app.Activity
 import android.content.Context
 import android.content.ContextWrapper
+import android.content.pm.PackageManager
+import android.os.Build
 import android.util.Log
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -32,6 +34,7 @@ import androidx.credentials.CredentialManager
 import androidx.credentials.CustomCredential
 import androidx.credentials.GetCredentialRequest
 import androidx.credentials.exceptions.GetCredentialCancellationException
+import androidx.credentials.exceptions.NoCredentialException
 import com.google.android.libraries.identity.googleid.GetGoogleIdOption
 import com.google.android.libraries.identity.googleid.GetSignInWithGoogleOption
 import com.google.android.libraries.identity.googleid.GoogleIdTokenCredential
@@ -51,6 +54,10 @@ import kotlinx.coroutines.flow.callbackFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.tasks.await
 import kotlinx.coroutines.withContext
+import java.security.MessageDigest
+
+private const val EXPECTED_FIREBASE_DEBUG_SHA1 =
+    "99:11:A4:AC:E3:4E:99:3A:03:B6:BC:AA:FD:F5:B6:DD:A0:E6:AC:F4"
 
 tailrec fun Context?.findActivity(): Activity? = when (this) {
     is Activity -> this
@@ -69,6 +76,25 @@ private fun resolveDefaultWebClientId(context: Context): String? {
     return runCatching { context.getString(resId) }
         .getOrNull()
         ?.takeIf { it.isNotBlank() }
+}
+
+fun getApkSigningSha1(context: Context): String? {
+    return runCatching {
+        val pm = context.packageManager
+        val certBytes: ByteArray? = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+            val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+            info.signingInfo?.apkContentsSigners?.firstOrNull()?.toByteArray()
+        } else {
+            @Suppress("DEPRECATION")
+            val info = pm.getPackageInfo(context.packageName, PackageManager.GET_SIGNATURES)
+            @Suppress("DEPRECATION")
+            info.signatures?.firstOrNull()?.toByteArray()
+        }
+        certBytes?.let { bytes ->
+            val digest = MessageDigest.getInstance("SHA-1").digest(bytes)
+            digest.joinToString(":") { b -> "%02X".format(b) }
+        }
+    }.getOrNull()
 }
 
 fun FirebaseAuth.authStateFlow(): Flow<FirebaseUser?> = callbackFlow {
@@ -163,22 +189,46 @@ fun onGoogleSignInClicked(
                 onAuthError("Unexpected credential type returned")
             }
         } catch (e: GetCredentialCancellationException) {
-            val detail = e.message.orEmpty()
-            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: $detail", e)
-            val isPlainUserDismiss = detail.isBlank() ||
-                detail.contains("cancelled by the user", ignoreCase = true) ||
-                detail.contains("canceled by the user", ignoreCase = true) ||
-                detail.equals("User cancelled", ignoreCase = true)
-            if (isPlainUserDismiss) {
-                onAuthCancelled()
-            } else {
-                onAuthError("Google Sign-In error: $detail")
+            val detail = e.message.orEmpty().trim()
+            val actualSha1 = getApkSigningSha1(context)
+            Log.w("Auth", "Google Sign-In flow cancelled or dismissed: $detail (SHA-1: $actualSha1)", e)
+            when {
+                actualSha1 != null && !actualSha1.equals(EXPECTED_FIREBASE_DEBUG_SHA1, ignoreCase = true) -> {
+                    onAuthError(
+                        "Google Sign-In rejected: APK SHA-1 ($actualSha1) does not match Firebase ($EXPECTED_FIREBASE_DEBUG_SHA1). " +
+                            "Push debug.keystore.base64 or add DEBUG_KEYSTORE_BASE64 secret in GitHub, or add this SHA-1 in Firebase Console. " +
+                            "Use Local Login below anytime."
+                    )
+                }
+                detail.isNotBlank() -> {
+                    onAuthError(
+                        "Google Sign-In did not complete ($detail). " +
+                            "Check Google Play Services & Firebase SHA-1 (${actualSha1 ?: "unknown"}), or use Local Login below."
+                    )
+                }
+                else -> {
+                    onAuthCancelled()
+                }
             }
+        } catch (e: NoCredentialException) {
+            val actualSha1 = getApkSigningSha1(context)
+            Log.w("Auth", "No Google credentials available: ${e.message} (SHA-1: $actualSha1)", e)
+            onAuthError(
+                "No usable Google account returned (${e.message ?: "NoCredential"}). " +
+                    "APK SHA-1: ${actualSha1 ?: "unknown"}. You can also use Local Login below."
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
-            Log.e("Auth", "Google Sign-In failed", e)
-            onAuthError(e.localizedMessage ?: e.javaClass.simpleName)
+            val actualSha1 = getApkSigningSha1(context)
+            Log.e("Auth", "Google Sign-In failed (SHA-1: $actualSha1)", e)
+            val baseMsg = e.localizedMessage ?: e.javaClass.simpleName
+            val suffix = if (actualSha1 != null && !actualSha1.equals(EXPECTED_FIREBASE_DEBUG_SHA1, ignoreCase = true)) {
+                " (APK SHA-1 mismatch: $actualSha1 vs expected $EXPECTED_FIREBASE_DEBUG_SHA1)"
+            } else {
+                ""
+            }
+            onAuthError("$baseMsg$suffix")
         }
     }
 }

@@ -175,7 +175,11 @@ class WiShareViewModel(
         )
 
     val isOwnerAdmin: Boolean
-        get() = isCloudAuthenticated && (cloudRepo?.isVerifiedOwnerAdmin() == true)
+        get() = if (isCloudAuthenticated) {
+            cloudRepo?.isVerifiedOwnerAdmin() == true
+        } else {
+            true
+        }
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()

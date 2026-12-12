@@ -123,6 +123,7 @@ fun AdminDashboardScreen(
                     usernameLabel = strings.adminUsernameLabel,
                     passcodeLabel = strings.adminPasswordLabel,
                     submitLabel = strings.adminCreateAction,
+                    isCloudAuthenticated = adminViewModel.isCloudAuthenticated,
                     error = authError,
                     isBusy = isBusy,
                     onSubmit = { user, pass, confirm ->
@@ -161,6 +162,7 @@ private fun AdminSetupForm(
     usernameLabel: String,
     passcodeLabel: String,
     submitLabel: String,
+    isCloudAuthenticated: Boolean,
     error: String?,
     isBusy: Boolean,
     onSubmit: (String, String, String) -> Unit
@@ -194,7 +196,11 @@ private fun AdminSetupForm(
                     Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                 }
                 Text(
-                    text = "Set your private owner username and passcode. Credentials are protected with salted PBKDF2-HMAC-SHA256 hashing and never stored in plain text.",
+                    text = if (isCloudAuthenticated) {
+                        "Set your private owner username and passcode. Credentials are protected with salted PBKDF2-HMAC-SHA256 hashing and never stored in plain text."
+                    } else {
+                        "Claim your local Admin Panel by choosing an owner username and passcode for this device. Protected with salted PBKDF2-HMAC-SHA256 hashing."
+                    },
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
@@ -321,6 +327,7 @@ private fun AdminUnlockedContent(
     val usersState by adminViewModel.usersState.collectAsStateWithLifecycle()
     val auditState by adminViewModel.auditLogsState.collectAsStateWithLifecycle()
     val securityState by adminViewModel.securityLogsState.collectAsStateWithLifecycle()
+    val localSharesCount by adminViewModel.localSharesCount.collectAsStateWithLifecycle()
 
     var selectedTab by remember { mutableIntStateOf(0) }
     val tabs = listOf("Overview", "Users", "Logins", "Security")
@@ -358,7 +365,11 @@ private fun AdminUnlockedContent(
                         modifier = Modifier.size(18.dp)
                     )
                     Text(
-                        text = "Private local Wi-Fi messages are never stored or exposed here.",
+                        text = if (adminViewModel.isCloudAuthenticated) {
+                            "Cloud Owner Mode · Private local Wi-Fi messages are never stored or exposed here."
+                        } else {
+                            "Local Admin Mode · Private shared messages are never exposed here."
+                        },
                         style = MaterialTheme.typography.bodySmall
                     )
                 }
@@ -382,7 +393,12 @@ private fun AdminUnlockedContent(
         }
 
         when (selectedTab) {
-            0 -> AdminOverviewTab(users = users, audits = audits, securityLogs = securityLogs)
+            0 -> AdminOverviewTab(
+                users = users,
+                audits = audits,
+                securityLogs = securityLogs,
+                localSharesOverride = if (adminViewModel.isCloudAuthenticated) null else localSharesCount
+            )
             1 -> AdminUsersTab(usersState = usersState, currentUserId = currentUserId, onToggleStatus = { adminViewModel.toggleUserStatus(it) })
             2 -> AdminAuditsTab(auditState = auditState)
             3 -> AdminSecurityTab(securityState = securityState)
@@ -394,13 +410,21 @@ private fun AdminUnlockedContent(
 private fun AdminOverviewTab(
     users: List<UserAccount>,
     audits: List<AuditLog>,
-    securityLogs: List<SecurityLog>
+    securityLogs: List<SecurityLog>,
+    localSharesOverride: Int? = null
 ) {
     val totalUsers = users.size
     val activeUsers = users.count { it.accountStatus == "active" }
     val totalLogins = users.sumOf { it.totalLoginsCount }
-    val totalLocalShares = users.sumOf { it.totalSharesCount }
-    val failedAlerts = securityLogs.count { it.eventType == "FAILED_ADMIN_LOGIN" || it.eventType == "RATE_LIMIT_TRIGGERED" }
+    val totalLocalShares = localSharesOverride?.toLong() ?: users.sumOf { it.totalSharesCount }
+    val failedAlerts = securityLogs.count {
+        it.eventType in setOf(
+            "FAILED_ADMIN_LOGIN",
+            "RATE_LIMIT_TRIGGERED",
+            "LOCAL_LOGIN_FAILED",
+            "SUSPENDED_LOGIN_BLOCKED"
+        )
+    }
 
     LazyColumn(
         contentPadding = PaddingValues(16.dp),

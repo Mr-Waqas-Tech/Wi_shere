@@ -23,6 +23,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Logout
 import androidx.compose.material.icons.filled.DarkMode
 import androidx.compose.material.icons.filled.Devices
+import androidx.compose.material.icons.filled.Fingerprint
 import androidx.compose.material.icons.filled.Language
 import androidx.compose.material.icons.filled.NotificationsActive
 import androidx.compose.material.icons.filled.Security
@@ -56,6 +57,7 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.network.NotificationHelper
 import com.example.ui.WiShareViewModel
+import com.example.ui.auth.BiometricHelper
 import com.example.ui.localization.LocalAppStrings
 
 @Composable
@@ -224,7 +226,34 @@ fun SettingsScreen(
                 )
             }
 
-            // 5. Account & Sign Out
+            // 5. Security & Fingerprint Lock
+            SettingsSectionCard(title = strings.securitySection) {
+                SettingsToggleRow(
+                    icon = Icons.Filled.Fingerprint,
+                    title = strings.biometricLockLabel,
+                    subtitle = strings.biometricLockDesc,
+                    checked = settings.biometricLockEnabled,
+                    onCheckedChange = { wantEnabled ->
+                        BiometricHelper.authenticate(
+                            context = context,
+                            title = if (wantEnabled) "Enable App Lock" else "Disable App Lock",
+                            subtitle = "Confirm with your fingerprint or phone lock",
+                            onSuccess = {
+                                viewModel.setBiometricLockEnabled(wantEnabled)
+                                viewModel.emitMessage(
+                                    if (wantEnabled) "Fingerprint lock enabled" else "Fingerprint lock disabled"
+                                )
+                            },
+                            onError = { err ->
+                                viewModel.emitMessage(err)
+                            }
+                        )
+                    },
+                    testTag = "biometric_lock_switch"
+                )
+            }
+
+            // 6. Account & Sign Out
             SettingsSectionCard(title = "Account") {
                 Text(
                     text = userEmail.ifBlank { "Signed in with Google" },

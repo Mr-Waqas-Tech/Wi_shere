@@ -48,6 +48,7 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -59,6 +60,7 @@ import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.data.local.ShareHistoryEntity
 import com.example.ui.HistoryFilter
 import com.example.ui.WiShareViewModel
+import com.example.ui.components.LocalImageThumbnail
 import com.example.ui.localization.LocalAppStrings
 import java.text.SimpleDateFormat
 import java.util.Date
@@ -302,6 +304,17 @@ private fun HistoryEntryCard(
                     text = formattedTime,
                     style = MaterialTheme.typography.labelSmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+
+            if (!entry.attachmentPath.isNullOrBlank() && entry.attachmentMime?.startsWith("image/") == true) {
+                LocalImageThumbnail(
+                    filePath = entry.attachmentPath,
+                    contentDescription = entry.attachmentName,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(140.dp)
+                        .clip(MaterialTheme.shapes.medium)
                 )
             }
 

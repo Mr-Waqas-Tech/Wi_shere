@@ -27,6 +27,7 @@ data class WiShareSettings(
     val autoSaveReceived: Boolean = true,
     val advancedEditorMode: Boolean = false,
     val monospaceEditor: Boolean = false,
+    val biometricLockEnabled: Boolean = false,
     val deviceId: String = ""
 )
 
@@ -48,6 +49,7 @@ class SettingsRepository(private val context: Context) {
         val AUTO_SAVE_RECEIVED = booleanPreferencesKey("auto_save_received")
         val ADVANCED_EDITOR = booleanPreferencesKey("advanced_editor")
         val MONOSPACE_EDITOR = booleanPreferencesKey("monospace_editor")
+        val BIOMETRIC_LOCK_ENABLED = booleanPreferencesKey("biometric_lock_enabled")
         val DEVICE_ID = stringPreferencesKey("device_id")
     }
 
@@ -65,6 +67,7 @@ class SettingsRepository(private val context: Context) {
                 autoSaveReceived = prefs[Keys.AUTO_SAVE_RECEIVED] ?: true,
                 advancedEditorMode = prefs[Keys.ADVANCED_EDITOR] ?: false,
                 monospaceEditor = prefs[Keys.MONOSPACE_EDITOR] ?: false,
+                biometricLockEnabled = prefs[Keys.BIOMETRIC_LOCK_ENABLED] ?: false,
                 deviceId = prefs[Keys.DEVICE_ID].orEmpty()
             )
         }
@@ -121,5 +124,9 @@ class SettingsRepository(private val context: Context) {
 
     suspend fun setMonospaceEditor(enabled: Boolean) {
         context.applicationContext.wiShareDataStore.edit { it[Keys.MONOSPACE_EDITOR] = enabled }
+    }
+
+    suspend fun setBiometricLockEnabled(enabled: Boolean) {
+        context.applicationContext.wiShareDataStore.edit { it[Keys.BIOMETRIC_LOCK_ENABLED] = enabled }
     }
 }

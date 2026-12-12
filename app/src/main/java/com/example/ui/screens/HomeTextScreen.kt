@@ -55,6 +55,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalBottomSheet
 import androidx.compose.material3.OutlinedButton
@@ -80,6 +81,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.ui.WiShareViewModel
+import com.example.ui.components.LocalImageThumbnail
 import com.example.ui.localization.LocalAppStrings
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.StatusOnline
@@ -105,7 +107,8 @@ fun HomeTextScreen(
     val activeNoteId by viewModel.activeNoteId.collectAsStateWithLifecycle()
     val editorTitle by viewModel.editorTitle.collectAsStateWithLifecycle()
     val editorText by viewModel.editorText.collectAsStateWithLifecycle()
-    val attachedFile by viewModel.attachedFile.collectAsStateWithLifecycle()
+    val attachedFiles by viewModel.attachedFiles.collectAsStateWithLifecycle()
+    val transferProgress by viewModel.transferProgress.collectAsStateWithLifecycle()
     val selectedTargetId by viewModel.selectedTargetDeviceId.collectAsStateWithLifecycle()
     val latestIncoming by viewModel.latestIncoming.collectAsStateWithLifecycle()
     val isSending by viewModel.isSending.collectAsStateWithLifecycle()
@@ -115,18 +118,18 @@ fun HomeTextScreen(
     var findQuery by remember { mutableStateOf("") }
     var replaceQuery by remember { mutableStateOf("") }
 
-    // Zero-permission Photo & Video Picker (Google Play policy compliant)
+    // Zero-permission Multi-Photo & Video Picker (Google Play policy compliant)
     val mediaPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri ->
-        uri?.let { viewModel.attachFromUri(it) }
+        contract = ActivityResultContracts.PickMultipleVisualMedia(10)
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.attachFromUris(uris)
     }
 
-    // Zero-permission File / Document Picker (Storage Access Framework)
+    // Zero-permission Multi-File / Document Picker (Storage Access Framework)
     val filePickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        uri?.let { viewModel.attachFromUri(it) }
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isNotEmpty()) viewModel.attachFromUris(uris)
     }
 
     val onlineDevices = remember(devices) { devices.filter { it.isOnline } }
@@ -305,6 +308,16 @@ fun HomeTextScreen(
                             }
 
                             if (!incoming.attachmentPath.isNullOrBlank()) {
+                                if (incoming.attachmentMime?.startsWith("image/") == true) {
+                                    LocalImageThumbnail(
+                                        filePath = incoming.attachmentPath,
+                                        contentDescription = incoming.attachmentName,
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .height(140.dp)
+                                            .clip(MaterialTheme.shapes.medium)
+                                    )
+                                }
                                 Text(
                                     text = "${incoming.attachmentName ?: "Received File"} (${formatFileSize(incoming.attachmentSize)})",
                                     style = MaterialTheme.typography.titleSmall,
@@ -555,36 +568,71 @@ fun HomeTextScreen(
                         }
                     }
 
-                    // Attached File Preview Pill
-                    AnimatedVisibility(visible = attachedFile != null) {
-                        attachedFile?.let { file ->
-                            Surface(
-                                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
-                                shape = MaterialTheme.shapes.medium,
-                                modifier = Modifier.fillMaxWidth()
-                            ) {
+                    // Attached Files Queue Preview
+                    AnimatedVisibility(visible = attachedFiles.isNotEmpty()) {
+                        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            if (attachedFiles.size > 1) {
                                 Row(
-                                    modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.SpaceBetween
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.SpaceBetween,
+                                    verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    Column(modifier = Modifier.weight(1f)) {
-                                        Text(
-                                            text = file.name,
-                                            style = MaterialTheme.typography.titleSmall,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
-                                        Text(
-                                            text = "${formatFileSize(file.sizeBytes)} · ${file.mimeType}",
-                                            style = MaterialTheme.typography.labelSmall,
-                                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                    Text(
+                                        text = "${attachedFiles.size} files ready to share",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary
+                                    )
+                                    TextButton(onClick = { viewModel.clearAttachments() }) {
+                                        Text("Clear All")
                                     }
-                                    IconButton(onClick = { viewModel.clearAttachment() }) {
-                                        Icon(Icons.Filled.Close, contentDescription = "Remove attachment")
+                                }
+                            }
+                            attachedFiles.forEach { file ->
+                                Surface(
+                                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.65f),
+                                    shape = MaterialTheme.shapes.medium,
+                                    modifier = Modifier.fillMaxWidth()
+                                ) {
+                                    Row(
+                                        modifier = Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                    ) {
+                                        if (file.mimeType.startsWith("image/")) {
+                                            LocalImageThumbnail(
+                                                filePath = null,
+                                                uri = file.uri,
+                                                contentDescription = file.name,
+                                                maxDimensionPx = 160,
+                                                modifier = Modifier
+                                                    .size(42.dp)
+                                                    .clip(MaterialTheme.shapes.small)
+                                            )
+                                        } else {
+                                            Icon(
+                                                imageVector = Icons.Filled.AttachFile,
+                                                contentDescription = null,
+                                                tint = MaterialTheme.colorScheme.primary
+                                            )
+                                        }
+                                        Column(modifier = Modifier.weight(1f)) {
+                                            Text(
+                                                text = file.name,
+                                                style = MaterialTheme.typography.titleSmall,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                            Text(
+                                                text = "${formatFileSize(file.sizeBytes)} · ${file.mimeType}",
+                                                style = MaterialTheme.typography.labelSmall,
+                                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
+                                        IconButton(onClick = { viewModel.removeAttachment(file.uri) }) {
+                                            Icon(Icons.Filled.Close, contentDescription = "Remove attachment")
+                                        }
                                     }
                                 }
                             }
@@ -712,6 +760,49 @@ fun HomeTextScreen(
                 }
             }
 
+            // Live Transfer Progress Card
+            AnimatedVisibility(visible = transferProgress != null) {
+                transferProgress?.let { progress ->
+                    val pct = (progress.fraction * 100).toInt().coerceIn(0, 100)
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.45f),
+                        shape = MaterialTheme.shapes.medium,
+                        modifier = Modifier.fillMaxWidth()
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                            verticalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                Text(
+                                    text = "Sending (${progress.currentIndex}/${progress.totalFiles}): ${progress.fileName}",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                Text(
+                                    text = "$pct%",
+                                    style = MaterialTheme.typography.labelMedium,
+                                    color = MaterialTheme.colorScheme.primary,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            }
+                            LinearProgressIndicator(
+                                progress = { progress.fraction },
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(6.dp)
+                                    .clip(RoundedCornerShape(3.dp))
+                            )
+                        }
+                    }
+                }
+            }
+
             // 6. Primary Send / Save / Copy / Clear Controls
             Button(
                 onClick = { viewModel.sendCurrentText() },
@@ -739,8 +830,9 @@ fun HomeTextScreen(
                         modifier = Modifier.size(20.dp)
                     )
                     Spacer(Modifier.width(10.dp))
-                    val actionVerb = if (attachedFile != null) {
-                        if (selectedDevice == null) "Send File to All" else "Send File → ${selectedDevice.deviceName}"
+                    val actionVerb = if (attachedFiles.isNotEmpty()) {
+                        val countLabel = if (attachedFiles.size == 1) "File" else "${attachedFiles.size} Files"
+                        if (selectedDevice == null) "Send $countLabel to All" else "Send $countLabel → ${selectedDevice.deviceName}"
                     } else {
                         if (selectedDevice == null) "${strings.sendBroadcast} (${onlineDevices.size})" else "${strings.sendDirect} → ${selectedDevice.deviceName}"
                     }

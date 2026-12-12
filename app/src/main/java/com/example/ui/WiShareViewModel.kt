@@ -43,6 +43,7 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
+import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -75,11 +76,19 @@ data class AttachedFile(
     val sizeBytes: Long
 )
 
+data class TransferProgress(
+    val currentIndex: Int,
+    val totalFiles: Int,
+    val fileName: String,
+    val fraction: Float
+)
+
 @OptIn(FlowPreview::class, ExperimentalCoroutinesApi::class)
 class WiShareViewModel(
     appContext: Context,
-    private val cloudRepo: CloudAccountRepository,
-    private val currentUserId: String
+    private val cloudRepo: CloudAccountRepository?,
+    private val currentUserId: String,
+    val isCloudAuthenticated: Boolean = cloudRepo != null
 ) : ViewModel() {
 
     private val context = appContext.applicationContext
@@ -114,8 +123,11 @@ class WiShareViewModel(
     private val _editorText = MutableStateFlow("")
     val editorText: StateFlow<String> = _editorText.asStateFlow()
 
-    private val _attachedFile = MutableStateFlow<AttachedFile?>(null)
-    val attachedFile: StateFlow<AttachedFile?> = _attachedFile.asStateFlow()
+    private val _attachedFiles = MutableStateFlow<List<AttachedFile>>(emptyList())
+    val attachedFiles: StateFlow<List<AttachedFile>> = _attachedFiles.asStateFlow()
+
+    private val _transferProgress = MutableStateFlow<TransferProgress?>(null)
+    val transferProgress: StateFlow<TransferProgress?> = _transferProgress.asStateFlow()
 
     private val _selectedTargetDeviceId = MutableStateFlow<String?>(null)
     val selectedTargetDeviceId: StateFlow<String?> = _selectedTargetDeviceId.asStateFlow()
@@ -150,15 +162,20 @@ class WiShareViewModel(
         initialValue = emptyList()
     )
 
-    val currentUserProfile: StateFlow<UserAccount?> = cloudRepo.observeCurrentUserProfile(currentUserId)
-        .stateIn(
+    val currentUserProfile: StateFlow<UserAccount?> = (
+        if (isCloudAuthenticated && cloudRepo != null) {
+            cloudRepo.observeCurrentUserProfile(currentUserId)
+        } else {
+            flowOf(null)
+        }
+        ).stateIn(
             scope = viewModelScope,
             started = SharingStarted.WhileSubscribed(5000L),
             initialValue = null
         )
 
     val isOwnerAdmin: Boolean
-        get() = cloudRepo.isVerifiedOwnerAdmin()
+        get() = isCloudAuthenticated && (cloudRepo?.isVerifiedOwnerAdmin() == true)
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()
@@ -200,7 +217,9 @@ class WiShareViewModel(
                 autoReconnect = currentSettings.autoReconnectEnabled
             )
 
-            cloudRepo.ensureUserProfileOnLogin(currentSettings.customDeviceName)
+            if (isCloudAuthenticated) {
+                cloudRepo?.ensureUserProfileOnLogin(currentSettings.customDeviceName)
+            }
         }
 
         viewModelScope.launch {
@@ -404,22 +423,40 @@ class WiShareViewModel(
         }
     }
 
-    fun attachFromUri(uri: Uri) {
+    fun attachFromUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
         viewModelScope.launch {
-            val meta = withContext(Dispatchers.IO) { readUriMetadata(uri) }
-            if (meta == null || meta.sizeBytes <= 0L) {
-                emitMessage("Could not read selected file")
-            } else if (meta.sizeBytes > 200L * 1024L * 1024L) {
-                emitMessage("File exceeds 200 MB local transfer limit")
-            } else {
-                _attachedFile.value = meta
-                emitMessage("Attached ${meta.name}")
+            val existing = _attachedFiles.value.toMutableList()
+            var addedCount = 0
+            for (uri in uris) {
+                if (existing.size >= 10) {
+                    emitMessage("Maximum 10 files can be queued at once")
+                    break
+                }
+                if (existing.any { it.uri == uri }) continue
+                val meta = withContext(Dispatchers.IO) { readUriMetadata(uri) }
+                when {
+                    meta == null || meta.sizeBytes <= 0L -> emitMessage("Could not read a selected file")
+                    meta.sizeBytes > 200L * 1024L * 1024L -> emitMessage("${meta.name} exceeds 200 MB limit")
+                    else -> {
+                        existing.add(meta)
+                        addedCount++
+                    }
+                }
+            }
+            if (addedCount > 0) {
+                _attachedFiles.value = existing
+                emitMessage(if (addedCount == 1) "Attached ${existing.last().name}" else "Attached $addedCount files")
             }
         }
     }
 
-    fun clearAttachment() {
-        _attachedFile.value = null
+    fun removeAttachment(uri: Uri) {
+        _attachedFiles.value = _attachedFiles.value.filterNot { it.uri == uri }
+    }
+
+    fun clearAttachments() {
+        _attachedFiles.value = emptyList()
     }
 
     private fun readUriMetadata(uri: Uri): AttachedFile? {
@@ -446,10 +483,10 @@ class WiShareViewModel(
     }
 
     fun sendCurrentText() {
-        val attachment = _attachedFile.value
+        val attachments = _attachedFiles.value
         val content = _editorText.value.trim()
-        if (attachment == null && content.isEmpty()) {
-            emitMessage("Enter text or attach a photo, video, or file first")
+        if (attachments.isEmpty() && content.isEmpty()) {
+            emitMessage("Enter text or attach photos, videos, or files first")
             return
         }
         val targets = resolveTargets()
@@ -462,56 +499,100 @@ class WiShareViewModel(
             _isSending.value = true
             val isBroadcast = _selectedTargetDeviceId.value == null
             val mode = if (isBroadcast) ShareMode.BROADCAST else ShareMode.DIRECT
-
-            val result = if (attachment != null) {
-                networkManager.sendFileToDevices(
-                    targets = targets,
-                    fileUri = attachment.uri,
-                    fileName = attachment.name,
-                    mimeType = attachment.mimeType,
-                    fileSize = attachment.sizeBytes,
-                    caption = content,
-                    mode = mode
-                )
+            val targetLabel = if (isBroadcast) {
+                "All (${targets.size} devices)"
             } else {
-                networkManager.sendTextToDevices(
+                targets.first().deviceName
+            }
+
+            if (attachments.isNotEmpty()) {
+                var successFiles = 0
+                var lastFailure: Throwable? = null
+                val remaining = attachments.toMutableList()
+                attachments.forEachIndexed { index, attachment ->
+                    _transferProgress.value = TransferProgress(
+                        currentIndex = index + 1,
+                        totalFiles = attachments.size,
+                        fileName = attachment.name,
+                        fraction = 0f
+                    )
+                    val result = networkManager.sendFileToDevices(
+                        targets = targets,
+                        fileUri = attachment.uri,
+                        fileName = attachment.name,
+                        mimeType = attachment.mimeType,
+                        fileSize = attachment.sizeBytes,
+                        caption = if (index == 0) content else "",
+                        mode = mode,
+                        onProgress = { sent, total ->
+                            val frac = if (total > 0L) (sent.toFloat() / total.toFloat()).coerceIn(0f, 1f) else 0f
+                            _transferProgress.value = TransferProgress(
+                                currentIndex = index + 1,
+                                totalFiles = attachments.size,
+                                fileName = attachment.name,
+                                fraction = frac
+                            )
+                        }
+                    )
+                    if (result.isSuccess) {
+                        successFiles++
+                        remaining.removeAll { it.uri == attachment.uri }
+                        dao.insertHistory(
+                            ShareHistoryEntity(
+                                title = attachment.name,
+                                content = if (index == 0 && content.isNotBlank()) content else "Sent ${attachment.name}",
+                                senderName = settings.value.customDeviceName,
+                                targetName = targetLabel,
+                                direction = "SENT",
+                                shareMode = mode.name,
+                                attachmentName = attachment.name,
+                                attachmentMime = attachment.mimeType,
+                                attachmentSize = attachment.sizeBytes
+                            )
+                        )
+                    } else {
+                        lastFailure = result.exceptionOrNull()
+                    }
+                }
+                _attachedFiles.value = remaining
+                _transferProgress.value = null
+                _isSending.value = false
+                if (successFiles > 0) {
+                    if (isCloudAuthenticated) {
+                        cloudRepo?.recordLocalShareMetric()
+                    }
+                    emitMessage("Shared $successFiles file(s) locally with $targetLabel")
+                } else {
+                    emitMessage(lastFailure?.localizedMessage ?: "Failed to deliver files over local Wi-Fi")
+                }
+            } else {
+                val result = networkManager.sendTextToDevices(
                     targets = targets,
                     noteTitle = _editorTitle.value,
                     text = _editorText.value,
                     mode = mode,
                     packetType = PacketType.TEXT_SHARE
                 )
-            }
-
-            _isSending.value = false
-            result.onSuccess { count ->
-                val targetLabel = if (isBroadcast) {
-                    "All ($count devices)"
-                } else {
-                    targets.first().deviceName
-                }
-                dao.insertHistory(
-                    ShareHistoryEntity(
-                        title = attachment?.name ?: _editorTitle.value.ifBlank { "Shared Note" },
-                        content = if (attachment != null) {
-                            content.ifBlank { "Sent ${attachment.name}" }
-                        } else _editorText.value,
-                        senderName = settings.value.customDeviceName,
-                        targetName = targetLabel,
-                        direction = "SENT",
-                        shareMode = mode.name,
-                        attachmentName = attachment?.name,
-                        attachmentMime = attachment?.mimeType,
-                        attachmentSize = attachment?.sizeBytes ?: 0L
+                _isSending.value = false
+                result.onSuccess { count ->
+                    val deliveredLabel = if (isBroadcast) "All ($count devices)" else targets.first().deviceName
+                    dao.insertHistory(
+                        ShareHistoryEntity(
+                            title = _editorTitle.value.ifBlank { "Shared Note" },
+                            content = _editorText.value,
+                            senderName = settings.value.customDeviceName,
+                            targetName = deliveredLabel,
+                            direction = "SENT",
+                            shareMode = mode.name
+                        )
                     )
-                )
-                if (attachment != null) {
-                    _attachedFile.value = null
+                    if (isCloudAuthenticated) {
+                        cloudRepo?.recordLocalShareMetric()
+                    }
+                    emitMessage("Shared locally with $deliveredLabel")
+                }.onFailure { err ->
+                    emitMessage(err.localizedMessage ?: "Failed to deliver over local Wi-Fi")
                 }
-                cloudRepo.recordLocalShareMetric()
-                emitMessage("Shared locally with $targetLabel")
-            }.onFailure { err ->
-                emitMessage(err.localizedMessage ?: "Failed to deliver over local Wi-Fi")
             }
         }
     }
@@ -586,7 +667,7 @@ class WiShareViewModel(
 
     fun clearEditor() {
         updateEditorText("")
-        _attachedFile.value = null
+        _attachedFiles.value = emptyList()
         emitMessage("Editor cleared")
     }
 
@@ -707,7 +788,9 @@ class WiShareViewModel(
         }
         viewModelScope.launch {
             settingsRepo.setDeviceName(clean)
-            cloudRepo.updateProfileDeviceName(clean)
+            if (isCloudAuthenticated) {
+                cloudRepo?.updateProfileDeviceName(clean)
+            }
             emitMessage("Device name updated to $clean")
         }
     }
@@ -738,6 +821,10 @@ class WiShareViewModel(
 
     fun setMonospaceEditor(enabled: Boolean) {
         viewModelScope.launch { settingsRepo.setMonospaceEditor(enabled) }
+    }
+
+    fun setBiometricLockEnabled(enabled: Boolean) {
+        viewModelScope.launch { settingsRepo.setBiometricLockEnabled(enabled) }
     }
 
     private fun resolveTargets(): List<WiShareDevice> {

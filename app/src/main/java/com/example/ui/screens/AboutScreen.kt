@@ -86,7 +86,7 @@ fun AboutScreen(
             AboutFeatureCard(
                 icon = Icons.Filled.Wifi,
                 title = "Local Wi-Fi & Hotspot First",
-                description = "Peers discover each other automatically via Android NSD (_wishare._tcp) and transfer JSON packets directly over TCP sockets without internet relays."
+                description = "Peers discover each other automatically via Android NSD (_wishare._tcp) and transfer text, photos, videos, and files directly over TCP sockets without internet relays."
             )
             AboutFeatureCard(
                 icon = Icons.Filled.QrCode2,
@@ -96,7 +96,7 @@ fun AboutScreen(
             AboutFeatureCard(
                 icon = Icons.Filled.Lock,
                 title = "Strict Privacy Boundary",
-                description = "Your notes and shared texts are stored only on your device in local Room storage and never sent to cloud analytics or the Admin Dashboard."
+                description = "Your notes, photos, videos, and files stay only on your devices in local storage and are never sent to cloud analytics or the Admin Dashboard."
             )
         }
     }

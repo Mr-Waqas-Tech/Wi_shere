@@ -222,7 +222,8 @@ class WiShareNetworkManager(context: Context) {
         mimeType: String,
         fileSize: Long,
         caption: String,
-        mode: ShareMode
+        mode: ShareMode,
+        onProgress: (Long, Long) -> Unit = { _, _ -> }
     ): Result<Int> = withContext(Dispatchers.IO) {
         val onlineTargets = targets.filter { it.isOnline }
         if (onlineTargets.isEmpty()) {
@@ -247,8 +248,12 @@ class WiShareNetworkManager(context: Context) {
         )
         var deliveredCount = 0
         var lastError: Throwable? = null
-        for (target in onlineTargets) {
-            val result = sendTcpFilePacket(target.ipAddress, target.port, packet, fileUri)
+        val totalExpectedBytes = fileSize * onlineTargets.size
+        onlineTargets.forEachIndexed { index, target ->
+            val baseOffset = fileSize * index
+            val result = sendTcpFilePacket(target.ipAddress, target.port, packet, fileUri) { sent ->
+                onProgress(baseOffset + sent, totalExpectedBytes)
+            }
             if (result.isSuccess) {
                 deliveredCount++
             } else {
@@ -432,7 +437,8 @@ class WiShareNetworkManager(context: Context) {
         ip: String,
         port: Int,
         packet: WiSharePacket,
-        fileUri: Uri
+        fileUri: Uri,
+        onBytesSent: (Long) -> Unit = {}
     ): Result<Unit> {
         return try {
             Socket().use { socket ->
@@ -445,10 +451,13 @@ class WiShareNetworkManager(context: Context) {
                     ?: return Result.failure(IllegalStateException("Could not open selected file"))
                 stream.use { input ->
                     val buffer = ByteArray(16 * 1024)
+                    var sentBytes = 0L
                     while (true) {
                         val read = input.read(buffer)
                         if (read == -1) break
                         out.write(buffer, 0, read)
+                        sentBytes += read
+                        onBytesSent(sentBytes)
                     }
                 }
                 out.flush()

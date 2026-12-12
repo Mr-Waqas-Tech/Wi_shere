@@ -14,6 +14,7 @@ import androidx.lifecycle.viewModelScope
 import com.example.data.cloud.CloudAccountRepository
 import com.example.data.cloud.UserAccount
 import com.example.data.local.KnownPeerEntity
+import com.example.data.local.LocalAdminRepository
 import com.example.data.local.LocalNoteEntity
 import com.example.data.local.SettingsRepository
 import com.example.data.local.ShareHistoryEntity
@@ -44,6 +45,7 @@ import kotlinx.coroutines.flow.debounce
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
+import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -95,6 +97,7 @@ class WiShareViewModel(
     private val database = WiShareDatabase.getInstance(context)
     private val dao = database.wiShareDao()
     private val settingsRepo = SettingsRepository(context)
+    private val localAdminRepo = LocalAdminRepository(context)
     private val networkManager = WiShareNetworkManager(context)
 
     val settings: StateFlow<WiShareSettings> = settingsRepo.settingsFlow
@@ -174,12 +177,67 @@ class WiShareViewModel(
             initialValue = null
         )
 
+    val isOwnerAdminFlow: StateFlow<Boolean> = if (isCloudAuthenticated) {
+        MutableStateFlow(cloudRepo?.isVerifiedOwnerAdmin() == true)
+    } else {
+        localAdminRepo.ownerEnabledUserIdFlow
+            .map { enabledId -> enabledId != null && enabledId == currentUserId }
+            .stateIn(viewModelScope, SharingStarted.Eagerly, false)
+    }
+
     val isOwnerAdmin: Boolean
-        get() = if (isCloudAuthenticated) {
-            cloudRepo?.isVerifiedOwnerAdmin() == true
-        } else {
-            true
+        get() = isOwnerAdminFlow.value
+
+    private var ownerVerifyFailures = 0
+    private var ownerVerifyLockedUntilMs = 0L
+
+    fun verifyLocalOwnerEmail(emailInput: String, onResult: (Boolean, String?) -> Unit) {
+        if (isCloudAuthenticated) {
+            onResult(isOwnerAdmin, null)
+            return
         }
+        val now = System.currentTimeMillis()
+        if (now < ownerVerifyLockedUntilMs) {
+            val waitSec = ((ownerVerifyLockedUntilMs - now) / 1000L).coerceAtLeast(1L)
+            onResult(false, "Too many attempts. Try again in ${waitSec}s.")
+            return
+        }
+        val cleaned = emailInput.trim()
+        if (cleaned.equals(CloudAccountRepository.OWNER_ADMIN_EMAIL, ignoreCase = true)) {
+            ownerVerifyFailures = 0
+            viewModelScope.launch {
+                localAdminRepo.setOwnerEnabledUserId(currentUserId)
+                localAdminRepo.appendLog(
+                    eventType = "OWNER_LOCAL_ACCESS_GRANTED",
+                    severity = "LOW",
+                    details = "Verified owner email to reveal Local Admin Panel",
+                    actor = currentUserId
+                )
+                onResult(true, null)
+            }
+        } else {
+            ownerVerifyFailures++
+            val attempt = ownerVerifyFailures
+            if (attempt >= 5) {
+                ownerVerifyLockedUntilMs = now + 60_000L
+                ownerVerifyFailures = 0
+            }
+            viewModelScope.launch {
+                localAdminRepo.appendLog(
+                    eventType = "SUSPICIOUS_ACCESS_ATTEMPT",
+                    severity = "HIGH",
+                    details = "Rejected local owner email verification attempt #$attempt",
+                    actor = currentUserId
+                )
+            }
+            val msg = if (attempt >= 5) {
+                "Too many failed attempts. Locked for 60s."
+            } else {
+                "Owner email does not match (${5 - attempt} attempts left)."
+            }
+            onResult(false, msg)
+        }
+    }
 
     private val _snackbarEvents = MutableSharedFlow<String>(extraBufferCapacity = 16)
     val snackbarEvents: SharedFlow<String> = _snackbarEvents.asSharedFlow()

@@ -19,6 +19,7 @@ import com.example.data.local.WiShareDatabase
 import com.google.firebase.Timestamp
 import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
@@ -27,6 +28,8 @@ import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.flow.catch
 import kotlinx.coroutines.flow.combine
+import kotlinx.coroutines.flow.distinctUntilChanged
+import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
@@ -41,6 +44,7 @@ sealed interface AdminGateState {
     data object Unlocked : AdminGateState
 }
 
+@OptIn(ExperimentalCoroutinesApi::class)
 class AdminViewModel(
     appContext: Context,
     private val cloudRepo: CloudAccountRepository?,
@@ -54,11 +58,17 @@ class AdminViewModel(
     private val settingsRepo = SettingsRepository(context)
     private val dao = WiShareDatabase.getInstance(context).wiShareDao()
 
-    val isOwnerAdmin: Boolean = if (isCloudAuthenticated) {
-        cloudRepo?.isVerifiedOwnerAdmin() == true
+    val isOwnerAdminFlow: StateFlow<Boolean> = if (isCloudAuthenticated) {
+        MutableStateFlow(cloudRepo?.isVerifiedOwnerAdmin() == true)
     } else {
-        true
+        localAdminRepo.ownerEnabledUserIdFlow
+            .map { enabledId -> enabledId != null && enabledId == currentUserId }
+            .distinctUntilChanged()
+            .stateIn(viewModelScope, SharingStarted.Eagerly, false)
     }
+
+    val isOwnerAdmin: Boolean
+        get() = isOwnerAdminFlow.value
 
     private val _gateState = MutableStateFlow<AdminGateState>(AdminGateState.Checking)
     val gateState: StateFlow<AdminGateState> = _gateState.asStateFlow()
@@ -85,158 +95,162 @@ class AdminViewModel(
         MutableStateFlow(0)
     }
 
-    val usersState: StateFlow<UiState<List<UserAccount>>> = when {
-        !isOwnerAdmin -> MutableStateFlow(UiState.Error("Owner access required"))
-        isCloudAuthenticated && cloudRepo != null -> {
-            cloudRepo.observeAllUsers(currentUserId)
-                .map<List<UserAccount>, UiState<List<UserAccount>>> { UiState.Success(it) }
-                .catch { error -> emit(UiState.Error(unwrapError(error, "Failed to load users"))) }
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
-        }
-        else -> {
-            combine(
-                localAuthRepo.accountsFlow,
-                _localAdminCreds,
-                settingsRepo.settingsFlow
-            ) { accounts, adminCreds, settings ->
-                val mapped = accounts.map { acc ->
-                    val localId = "local_${acc.username.lowercase()}"
-                    val isAdminUser = (adminCreds?.username?.equals(acc.username, ignoreCase = true) == true) ||
-                        localId == currentUserId
-                    UserAccount(
-                        id = localId,
-                        userId = localId,
-                        displayName = acc.username,
-                        email = "Local · ${acc.username}",
-                        role = if (isAdminUser) "admin" else "user",
-                        accountStatus = acc.status,
-                        deviceName = settings.customDeviceName.ifBlank { Build.MODEL ?: "Android" },
-                        totalSharesCount = 0L,
-                        totalLoginsCount = acc.loginCount.toLong(),
-                        createdAt = Timestamp(Date(acc.createdAt)),
-                        lastLoginAt = Timestamp(Date(acc.lastLoginAt)),
-                        updatedAt = Timestamp(Date(acc.lastLoginAt))
-                    )
-                }
-                UiState.Success(mapped) as UiState<List<UserAccount>>
-            }.catch { error ->
-                emit(UiState.Error(error.localizedMessage ?: "Failed to load local accounts"))
-            }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
-        }
-    }
-
-    val auditLogsState: StateFlow<UiState<List<AuditLog>>> = when {
-        !isOwnerAdmin -> MutableStateFlow(UiState.Error("Owner access required"))
-        isCloudAuthenticated && cloudRepo != null -> {
-            cloudRepo.observeAllAuditLogs(currentUserId)
-                .map<List<AuditLog>, UiState<List<AuditLog>>> { UiState.Success(it) }
-                .catch { error -> emit(UiState.Error(unwrapError(error, "Failed to load audit logs"))) }
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
-        }
-        else -> {
-            localAdminRepo.logsFlow
-                .map<List<com.example.data.local.LocalAdminLogEntry>, UiState<List<AuditLog>>> { entries ->
-                    val auditEvents = entries.filter {
-                        it.eventType in setOf(
-                            "LOGIN_SUCCESS",
-                            "LOCAL_REGISTER",
-                            "ADMIN_UNLOCK_SUCCESS",
-                            "ADMIN_PASSCODE_CONFIGURED",
-                            "ACCOUNT_STATUS_CHANGED"
-                        )
-                    }.map { entry ->
-                        AuditLog(
-                            id = entry.id,
-                            userId = "local_${entry.actor.lowercase()}",
-                            userEmail = entry.actor,
-                            eventType = entry.eventType,
-                            details = entry.details,
-                            deviceModel = entry.deviceModel,
-                            createdAt = Timestamp(Date(entry.timestamp))
+    val usersState: StateFlow<UiState<List<UserAccount>>> = isOwnerAdminFlow.flatMapLatest { allowed ->
+        when {
+            !allowed -> flowOf(UiState.Error("Owner access required"))
+            isCloudAuthenticated && cloudRepo != null -> {
+                cloudRepo.observeAllUsers(currentUserId)
+                    .map<List<UserAccount>, UiState<List<UserAccount>>> { UiState.Success(it) }
+                    .catch { error -> emit(UiState.Error(unwrapError(error, "Failed to load users"))) }
+            }
+            else -> {
+                combine(
+                    localAuthRepo.accountsFlow,
+                    _localAdminCreds,
+                    settingsRepo.settingsFlow
+                ) { accounts, adminCreds, settings ->
+                    val mapped = accounts.map { acc ->
+                        val localId = "local_${acc.username.lowercase()}"
+                        val isAdminUser = (adminCreds?.username?.equals(acc.username, ignoreCase = true) == true) ||
+                            localId == currentUserId
+                        UserAccount(
+                            id = localId,
+                            userId = localId,
+                            displayName = acc.username,
+                            email = "Local · ${acc.username}",
+                            role = if (isAdminUser) "admin" else "user",
+                            accountStatus = acc.status,
+                            deviceName = settings.customDeviceName.ifBlank { Build.MODEL ?: "Android" },
+                            totalSharesCount = 0L,
+                            totalLoginsCount = acc.loginCount.toLong(),
+                            createdAt = Timestamp(Date(acc.createdAt)),
+                            lastLoginAt = Timestamp(Date(acc.lastLoginAt)),
+                            updatedAt = Timestamp(Date(acc.lastLoginAt))
                         )
                     }
-                    UiState.Success(auditEvents)
+                    UiState.Success(mapped) as UiState<List<UserAccount>>
+                }.catch { error ->
+                    emit(UiState.Error(error.localizedMessage ?: "Failed to load local accounts"))
                 }
-                .catch { error ->
-                    emit(UiState.Error(error.localizedMessage ?: "Failed to load local audit logs"))
-                }
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+            }
         }
-    }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
-    val securityLogsState: StateFlow<UiState<List<SecurityLog>>> = when {
-        !isOwnerAdmin -> MutableStateFlow(UiState.Error("Owner access required"))
-        isCloudAuthenticated && cloudRepo != null -> {
-            cloudRepo.observeAllSecurityLogs(currentUserId)
-                .map<List<SecurityLog>, UiState<List<SecurityLog>>> { UiState.Success(it) }
-                .catch { error -> emit(UiState.Error(unwrapError(error, "Failed to load security logs"))) }
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
-        }
-        else -> {
-            localAdminRepo.logsFlow
-                .map<List<com.example.data.local.LocalAdminLogEntry>, UiState<List<SecurityLog>>> { entries ->
-                    val secEvents = entries.filter {
-                        it.eventType in setOf(
-                            "FAILED_ADMIN_LOGIN",
-                            "RATE_LIMIT_TRIGGERED",
-                            "LOCAL_LOGIN_FAILED",
-                            "SUSPENDED_LOGIN_BLOCKED",
-                            "SUSPICIOUS_ACCESS_ATTEMPT",
-                            "ACCOUNT_STATUS_CHANGED",
-                            "ADMIN_PASSCODE_CONFIGURED"
-                        )
-                    }.map { entry ->
-                        SecurityLog(
-                            id = entry.id,
-                            userId = "local_${entry.actor.lowercase()}",
-                            userEmail = entry.actor,
-                            eventType = entry.eventType,
-                            severity = entry.severity,
-                            details = entry.details,
-                            createdAt = Timestamp(Date(entry.timestamp))
-                        )
+    val auditLogsState: StateFlow<UiState<List<AuditLog>>> = isOwnerAdminFlow.flatMapLatest { allowed ->
+        when {
+            !allowed -> flowOf(UiState.Error("Owner access required"))
+            isCloudAuthenticated && cloudRepo != null -> {
+                cloudRepo.observeAllAuditLogs(currentUserId)
+                    .map<List<AuditLog>, UiState<List<AuditLog>>> { UiState.Success(it) }
+                    .catch { error -> emit(UiState.Error(unwrapError(error, "Failed to load audit logs"))) }
+            }
+            else -> {
+                localAdminRepo.logsFlow
+                    .map<List<com.example.data.local.LocalAdminLogEntry>, UiState<List<AuditLog>>> { entries ->
+                        val auditEvents = entries.filter {
+                            it.eventType in setOf(
+                                "LOGIN_SUCCESS",
+                                "LOCAL_REGISTER",
+                                "ADMIN_UNLOCK_SUCCESS",
+                                "ADMIN_PASSCODE_CONFIGURED",
+                                "ACCOUNT_STATUS_CHANGED",
+                                "OWNER_LOCAL_ACCESS_GRANTED"
+                            )
+                        }.map { entry ->
+                            AuditLog(
+                                id = entry.id,
+                                userId = "local_${entry.actor.lowercase()}",
+                                userEmail = entry.actor,
+                                eventType = entry.eventType,
+                                details = entry.details,
+                                deviceModel = entry.deviceModel,
+                                createdAt = Timestamp(Date(entry.timestamp))
+                            )
+                        }
+                        UiState.Success(auditEvents)
                     }
-                    UiState.Success(secEvents)
-                }
-                .catch { error ->
-                    emit(UiState.Error(error.localizedMessage ?: "Failed to load local security logs"))
-                }
-                .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+                    .catch { error ->
+                        emit(UiState.Error(error.localizedMessage ?: "Failed to load local audit logs"))
+                    }
+            }
         }
-    }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
+
+    val securityLogsState: StateFlow<UiState<List<SecurityLog>>> = isOwnerAdminFlow.flatMapLatest { allowed ->
+        when {
+            !allowed -> flowOf(UiState.Error("Owner access required"))
+            isCloudAuthenticated && cloudRepo != null -> {
+                cloudRepo.observeAllSecurityLogs(currentUserId)
+                    .map<List<SecurityLog>, UiState<List<SecurityLog>>> { UiState.Success(it) }
+                    .catch { error -> emit(UiState.Error(unwrapError(error, "Failed to load security logs"))) }
+            }
+            else -> {
+                localAdminRepo.logsFlow
+                    .map<List<com.example.data.local.LocalAdminLogEntry>, UiState<List<SecurityLog>>> { entries ->
+                        val secEvents = entries.filter {
+                            it.eventType in setOf(
+                                "FAILED_ADMIN_LOGIN",
+                                "RATE_LIMIT_TRIGGERED",
+                                "LOCAL_LOGIN_FAILED",
+                                "SUSPENDED_LOGIN_BLOCKED",
+                                "SUSPICIOUS_ACCESS_ATTEMPT",
+                                "ACCOUNT_STATUS_CHANGED",
+                                "ADMIN_PASSCODE_CONFIGURED"
+                            )
+                        }.map { entry ->
+                            SecurityLog(
+                                id = entry.id,
+                                userId = "local_${entry.actor.lowercase()}",
+                                userEmail = entry.actor,
+                                eventType = entry.eventType,
+                                severity = entry.severity,
+                                details = entry.details,
+                                createdAt = Timestamp(Date(entry.timestamp))
+                            )
+                        }
+                        UiState.Success(secEvents)
+                    }
+                    .catch { error ->
+                        emit(UiState.Error(error.localizedMessage ?: "Failed to load local security logs"))
+                    }
+            }
+        }
+    }.stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), UiState.Loading)
 
     init {
-        checkOwnerAccessAndConfig()
+        viewModelScope.launch {
+            isOwnerAdminFlow.collect { allowed ->
+                if (!allowed) {
+                    _gateState.value = AdminGateState.Unauthorized
+                    if (isCloudAuthenticated) {
+                        cloudRepo?.logSecurityEvent(
+                            eventType = "SUSPICIOUS_ACCESS_ATTEMPT",
+                            severity = "HIGH",
+                            details = "Non-owner user attempted to open private Admin Dashboard"
+                        )
+                    }
+                } else {
+                    loadAdminGateConfig()
+                }
+            }
+        }
     }
 
-    private fun checkOwnerAccessAndConfig() {
-        if (!isOwnerAdmin) {
-            _gateState.value = AdminGateState.Unauthorized
-            viewModelScope.launch {
-                cloudRepo?.logSecurityEvent(
-                    eventType = "SUSPICIOUS_ACCESS_ATTEMPT",
-                    severity = "HIGH",
-                    details = "Non-owner user attempted to open private Admin Dashboard"
-                )
+    private suspend fun loadAdminGateConfig() {
+        _gateState.value = AdminGateState.Checking
+        if (isCloudAuthenticated && cloudRepo != null) {
+            val result = cloudRepo.getAdminConfig()
+            result.onSuccess { config ->
+                _cloudAdminConfig.value = config
+                _gateState.value = if (config == null) AdminGateState.NeedsSetup else AdminGateState.Locked
+            }.onFailure { err ->
+                _authError.value = err.localizedMessage ?: "Could not load admin configuration"
+                _gateState.value = AdminGateState.NeedsSetup
             }
-            return
-        }
-        viewModelScope.launch {
-            _gateState.value = AdminGateState.Checking
-            if (isCloudAuthenticated && cloudRepo != null) {
-                val result = cloudRepo.getAdminConfig()
-                result.onSuccess { config ->
-                    _cloudAdminConfig.value = config
-                    _gateState.value = if (config == null) AdminGateState.NeedsSetup else AdminGateState.Locked
-                }.onFailure { err ->
-                    _authError.value = err.localizedMessage ?: "Could not load admin configuration"
-                    _gateState.value = AdminGateState.NeedsSetup
-                }
-            } else {
-                val creds = localAdminRepo.getAdminCredentials()
-                _localAdminCreds.value = creds
-                _gateState.value = if (creds == null) AdminGateState.NeedsSetup else AdminGateState.Locked
-            }
+        } else {
+            val creds = localAdminRepo.getAdminCredentials()
+            _localAdminCreds.value = creds
+            _gateState.value = if (creds == null) AdminGateState.NeedsSetup else AdminGateState.Locked
         }
     }
 
@@ -357,6 +371,15 @@ class AdminViewModel(
         val hasCreds = if (isCloudAuthenticated) _cloudAdminConfig.value != null else _localAdminCreds.value != null
         if (isOwnerAdmin && hasCreds) {
             _gateState.value = AdminGateState.Locked
+            _authError.value = null
+        }
+    }
+
+    fun hideLocalAdminPanel() {
+        if (isCloudAuthenticated) return
+        viewModelScope.launch {
+            localAdminRepo.setOwnerEnabledUserId(null)
+            _gateState.value = AdminGateState.Unauthorized
             _authError.value = null
         }
     }

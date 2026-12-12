@@ -2,6 +2,8 @@ package com.example.ui.screens
 
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -15,24 +17,37 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.QrCode2
 import androidx.compose.material.icons.filled.Wifi
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.Button
 import androidx.compose.material3.Card
 import androidx.compose.material3.CardDefaults
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.example.R
@@ -40,9 +55,18 @@ import com.example.ui.localization.LocalAppStrings
 
 @Composable
 fun AboutScreen(
+    isLocalMode: Boolean = false,
+    isLocalAdminEnabled: Boolean = false,
+    onVerifyOwnerEmail: (String, (Boolean, String?) -> Unit) -> Unit = { _, cb -> cb(false, null) },
+    onAdminUnlockedNavigate: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
+    var versionTapCount by remember { mutableIntStateOf(0) }
+    var lastTapMs by remember { mutableLongStateOf(0L) }
+    var showOwnerDialog by remember { mutableStateOf(false) }
+    var ownerEmailInput by remember { mutableStateOf("") }
+    var ownerVerifyError by remember { mutableStateOf<String?>(null) }
 
     Box(
         modifier = modifier.fillMaxSize(),
@@ -74,7 +98,25 @@ fun AboutScreen(
             Text(
                 text = strings.aboutVersion,
                 style = MaterialTheme.typography.labelLarge,
-                color = MaterialTheme.colorScheme.secondary
+                color = MaterialTheme.colorScheme.secondary,
+                modifier = Modifier.clickable(
+                    enabled = isLocalMode && !isLocalAdminEnabled,
+                    interactionSource = remember { MutableInteractionSource() },
+                    indication = null
+                ) {
+                    val now = System.currentTimeMillis()
+                    if (now - lastTapMs > 3000L) {
+                        versionTapCount = 1
+                    } else {
+                        versionTapCount++
+                    }
+                    lastTapMs = now
+                    if (versionTapCount >= 7) {
+                        versionTapCount = 0
+                        ownerVerifyError = null
+                        showOwnerDialog = true
+                    }
+                }
             )
             Text(
                 text = strings.aboutArchitectureDesc,
@@ -99,6 +141,71 @@ fun AboutScreen(
                 description = "Your notes, photos, videos, and files stay only on your devices in local storage and are never sent to cloud analytics or the Admin Dashboard."
             )
         }
+    }
+
+    if (showOwnerDialog) {
+        AlertDialog(
+            onDismissRequest = {
+                showOwnerDialog = false
+                ownerVerifyError = null
+            },
+            title = { Text("Owner Verification") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(
+                        text = "Enter the registered app owner email to reveal the Local Admin Panel on this device.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                    )
+                    OutlinedTextField(
+                        value = ownerEmailInput,
+                        onValueChange = { ownerEmailInput = it },
+                        label = { Text("Owner Email") },
+                        singleLine = true,
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Email),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("owner_verify_email_input")
+                    )
+                    if (!ownerVerifyError.isNullOrBlank()) {
+                        Text(
+                            text = ownerVerifyError!!,
+                            color = MaterialTheme.colorScheme.error,
+                            style = MaterialTheme.typography.bodySmall
+                        )
+                    }
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        onVerifyOwnerEmail(ownerEmailInput) { ok, err ->
+                            if (ok) {
+                                showOwnerDialog = false
+                                ownerEmailInput = ""
+                                ownerVerifyError = null
+                                onAdminUnlockedNavigate()
+                            } else {
+                                ownerVerifyError = err ?: "Verification failed"
+                            }
+                        }
+                    },
+                    modifier = Modifier.testTag("owner_verify_submit_button")
+                ) {
+                    Text("Verify")
+                }
+            },
+            dismissButton = {
+                TextButton(
+                    onClick = {
+                        showOwnerDialog = false
+                        ownerVerifyError = null
+                    }
+                ) {
+                    Text(strings.cancelAction)
+                }
+            }
+        )
     }
 }
 

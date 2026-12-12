@@ -23,6 +23,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
 import androidx.compose.material.icons.filled.Shield
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.filled.Warning
 import androidx.compose.material3.Button
 import androidx.compose.material3.Card
@@ -69,6 +70,7 @@ import java.util.Locale
 fun AdminDashboardScreen(
     adminViewModel: AdminViewModel,
     currentUserId: String,
+    onHidden: () -> Unit = {},
     modifier: Modifier = Modifier
 ) {
     val strings = LocalAppStrings.current
@@ -149,7 +151,8 @@ fun AdminDashboardScreen(
             AdminGateState.Unlocked -> {
                 AdminUnlockedContent(
                     adminViewModel = adminViewModel,
-                    currentUserId = currentUserId
+                    currentUserId = currentUserId,
+                    onHidden = onHidden
                 )
             }
         }
@@ -322,7 +325,8 @@ private fun AdminUnlockForm(
 @Composable
 private fun AdminUnlockedContent(
     adminViewModel: AdminViewModel,
-    currentUserId: String
+    currentUserId: String,
+    onHidden: () -> Unit
 ) {
     val usersState by adminViewModel.usersState.collectAsStateWithLifecycle()
     val auditState by adminViewModel.auditLogsState.collectAsStateWithLifecycle()
@@ -375,10 +379,29 @@ private fun AdminUnlockedContent(
                 }
             }
             Spacer(Modifier.width(8.dp))
-            OutlinedButton(onClick = { adminViewModel.lockDashboard() }) {
-                Icon(Icons.Filled.Lock, contentDescription = "Lock dashboard", modifier = Modifier.size(16.dp))
-                Spacer(Modifier.width(4.dp))
-                Text("Lock")
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ) {
+                OutlinedButton(onClick = { adminViewModel.lockDashboard() }) {
+                    Icon(Icons.Filled.Lock, contentDescription = "Lock dashboard", modifier = Modifier.size(16.dp))
+                    Spacer(Modifier.width(4.dp))
+                    Text("Lock")
+                }
+                if (!adminViewModel.isCloudAuthenticated) {
+                    androidx.compose.material3.IconButton(
+                        onClick = {
+                            adminViewModel.hideLocalAdminPanel()
+                            onHidden()
+                        },
+                        modifier = Modifier.testTag("hide_local_admin_button")
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.VisibilityOff,
+                            contentDescription = "Hide Admin Panel from drawer"
+                        )
+                    }
+                }
             }
         }
 

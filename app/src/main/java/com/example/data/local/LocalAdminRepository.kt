@@ -44,10 +44,24 @@ class LocalAdminRepository(context: Context) {
     private object Keys {
         val ADMIN_CONFIG_JSON = stringPreferencesKey("admin_config_json")
         val ADMIN_LOGS_JSON = stringPreferencesKey("admin_logs_json")
+        val OWNER_ENABLED_USER_ID = stringPreferencesKey("owner_enabled_user_id")
     }
 
     val logsFlow: Flow<List<LocalAdminLogEntry>> = appContext.localAdminDataStore.data
         .map { prefs -> parseLogs(prefs[Keys.ADMIN_LOGS_JSON]) }
+
+    val ownerEnabledUserIdFlow: Flow<String?> = appContext.localAdminDataStore.data
+        .map { prefs -> prefs[Keys.OWNER_ENABLED_USER_ID]?.takeIf { it.isNotBlank() } }
+
+    suspend fun setOwnerEnabledUserId(userId: String?) {
+        appContext.localAdminDataStore.edit { prefs ->
+            if (userId.isNullOrBlank()) {
+                prefs.remove(Keys.OWNER_ENABLED_USER_ID)
+            } else {
+                prefs[Keys.OWNER_ENABLED_USER_ID] = userId
+            }
+        }
+    }
 
     suspend fun getAdminCredentials(): LocalAdminCredentials? {
         val raw = appContext.localAdminDataStore.data.first()[Keys.ADMIN_CONFIG_JSON] ?: return null

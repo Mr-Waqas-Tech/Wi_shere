@@ -181,6 +181,7 @@ fun WiShareAuthenticatedShell(
 
     val settings by wiShareViewModel.settings.collectAsStateWithLifecycle()
     val devices by wiShareViewModel.discoveredDevices.collectAsStateWithLifecycle()
+    val isOwnerAdmin by wiShareViewModel.isOwnerAdminFlow.collectAsStateWithLifecycle()
     val onlineCount = remember(devices) { devices.count { it.isOnline } }
 
     var isBiometricUnlocked by rememberSaveable(currentUserId) { mutableStateOf(false) }
@@ -315,7 +316,7 @@ fun WiShareAuthenticatedShell(
                 add(DrawerMenuItem(WiShareRoute.History, appStrings.navHistory, Icons.Filled.History, "drawer_history"))
                 add(DrawerMenuItem(WiShareRoute.Settings, appStrings.navSettings, Icons.Filled.Settings, "drawer_settings"))
                 add(DrawerMenuItem(WiShareRoute.About, appStrings.navAbout, Icons.Filled.Info, "drawer_about"))
-                if (wiShareViewModel.isOwnerAdmin) {
+                if (isOwnerAdmin) {
                     add(DrawerMenuItem(WiShareRoute.Admin, appStrings.navAdmin, Icons.Filled.AdminPanelSettings, "drawer_admin"))
                 }
             }
@@ -499,13 +500,21 @@ fun WiShareAuthenticatedShell(
                         }
                         composable(WiShareRoute.About.route) {
                             BackHandler { navigateTo(WiShareRoute.Home) }
-                            AboutScreen()
+                            AboutScreen(
+                                isLocalMode = !isCloudAuthenticated,
+                                isLocalAdminEnabled = isOwnerAdmin,
+                                onVerifyOwnerEmail = { email, cb ->
+                                    wiShareViewModel.verifyLocalOwnerEmail(email, cb)
+                                },
+                                onAdminUnlockedNavigate = { navigateTo(WiShareRoute.Admin) }
+                            )
                         }
                         composable(WiShareRoute.Admin.route) {
                             BackHandler { navigateTo(WiShareRoute.Home) }
                             AdminDashboardScreen(
                                 adminViewModel = adminViewModel,
-                                currentUserId = currentUserId
+                                currentUserId = currentUserId,
+                                onHidden = { navigateTo(WiShareRoute.Home) }
                             )
                         }
                     }
